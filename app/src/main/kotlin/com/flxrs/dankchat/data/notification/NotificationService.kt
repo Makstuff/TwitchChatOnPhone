@@ -84,7 +84,7 @@ class NotificationService : Service(), CoroutineScope {
         backgroundTimeoutJob?.cancel()
         backgroundTimeoutJob = null
         coroutineContext.cancelChildren()
-        manager.cancelAll()
+        cancelChatNotifications()
         shutdownTTS()
 
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -143,8 +143,14 @@ class NotificationService : Service(), CoroutineScope {
 
         if (notifications.isEmpty()) {
             manager.cancel(SUMMARY_NOTIFICATION_ID)
-            manager.cancelAll()
         }
+    }
+
+    private fun cancelChatNotifications() {
+        notifications.values.flatten().forEach { manager.cancel(it) }
+        notifications.clear()
+        manager.cancel(SUMMARY_NOTIFICATION_ID)
+        manager.cancel(NOTIFICATION_ID)
     }
 
     fun enableNotifications() {
@@ -174,8 +180,7 @@ class NotificationService : Service(), CoroutineScope {
     private fun disconnectAndStop() {
         chatRepository.close()
         dataRepository.close()
-        manager.cancel(SUMMARY_NOTIFICATION_ID)
-        manager.cancelAll()
+        cancelChatNotifications()
         shutdownTTS()
 
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

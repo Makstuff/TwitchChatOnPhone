@@ -28,6 +28,7 @@ import com.flxrs.dankchat.R
 import com.flxrs.dankchat.data.UserName
 import com.flxrs.dankchat.data.notification.NotificationService
 import com.flxrs.dankchat.data.repo.data.ServiceEvent
+import com.flxrs.dankchat.data.repo.update.AppUpdateChecker
 import com.flxrs.dankchat.databinding.MainActivityBinding
 import com.flxrs.dankchat.utils.extensions.hasPermission
 import com.flxrs.dankchat.utils.extensions.isAtLeastTiramisu
@@ -38,11 +39,13 @@ import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.DynamicColorsOptions
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class MainActivity : AppCompatActivity() {
 
     private val viewModel: DankChatViewModel by viewModel()
+    private val appUpdateChecker: AppUpdateChecker by inject()
     private val pendingChannelsToClear = mutableListOf<UserName>()
     private val navController: NavController by lazy { findNavController(R.id.main_content) }
     private var bindingRef: MainActivityBinding? = null
@@ -127,6 +130,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startService() {
+        appUpdateChecker.checkForUpdatesIfNeeded()
         if (!isBound) Intent(this, NotificationService::class.java).also {
             try {
                 isBound = true

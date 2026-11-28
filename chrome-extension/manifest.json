@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Twitch Chat on Phone",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Watch Twitch on PC and automatically open the current channel's chat in the Android app. Based on DankChat; built 100% with AI.",
   "icons": {
     "16": "icon16.png",

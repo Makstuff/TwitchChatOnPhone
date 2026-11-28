@@ -124,6 +124,7 @@ class DataRepository(
             val details = emoteRepository.getSevenTVUserDetails(channel) ?: return@forEach
             sevenTVEventApiClient.unsubscribeUser(details.id)
             sevenTVEventApiClient.unsubscribeEmoteSet(details.activeEmoteSetId)
+            emoteRepository.removeSevenTVUserDetails(channel)
         }
     }
 
@@ -203,11 +204,11 @@ class DataRepository(
             sevenTVApiClient.getSevenTVChannelEmotes(channelId)
                 .getOrEmitFailure { DataLoadingStep.ChannelSevenTVEmotes(channel, channelId) }
                 ?.let { result ->
+                    emoteRepository.setSevenTVEmotes(channel, result)
                     if (result.emoteSet?.id != null) {
                         sevenTVEventApiClient.subscribeEmoteSet(result.emoteSet.id)
                     }
                     sevenTVEventApiClient.subscribeUser(result.user.id)
-                    emoteRepository.setSevenTVEmotes(channel, result)
                 }
         }.let { Log.i(TAG, "Loaded 7TV emotes for #$channel in $it ms") }
     }

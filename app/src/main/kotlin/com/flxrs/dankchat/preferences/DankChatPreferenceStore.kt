@@ -279,6 +279,14 @@ class DankChatPreferenceStore(
         get() = dankChatPreferences.getString(LAST_INSTALLED_VERSION_KEY, null)
         set(value) = dankChatPreferences.edit { putString(LAST_INSTALLED_VERSION_KEY, value) }
 
+    var lastUpdateNotifiedVersion: String?
+        get() = dankChatPreferences.getString(LAST_UPDATE_NOTIFIED_VERSION_KEY, null)
+        set(value) = dankChatPreferences.edit { putString(LAST_UPDATE_NOTIFIED_VERSION_KEY, value) }
+
+    var lastUpdateNotifiedAtMillis: Long
+        get() = dankChatPreferences.getLong(LAST_UPDATE_NOTIFIED_AT_KEY, 0L)
+        set(value) = dankChatPreferences.edit { putLong(LAST_UPDATE_NOTIFIED_AT_KEY, value) }
+
     companion object {
         private const val LOGGED_IN_KEY = "loggedIn"
         private const val OAUTH_KEY = "oAuthKey"
@@ -293,6 +301,8 @@ class DankChatPreferenceStore(
         private const val MESSAGES_HISTORY_ACK_KEY = "messageHistoryAckKey"
         private const val SECRET_DANKER_MODE_KEY = "secretDankerModeKey"
         private const val LAST_INSTALLED_VERSION_KEY = "lastInstalledVersionKey"
+        private const val LAST_UPDATE_NOTIFIED_VERSION_KEY = "lastUpdateNotifiedVersionKey"
+        private const val LAST_UPDATE_NOTIFIED_AT_KEY = "lastUpdateNotifiedAtKey"
 
         private const val SECRET_DANKER_MODE_CLICKS = 5
         private const val PC_SYNC_TOPIC_KEY = "pcSyncTopicKey"

@@ -6,6 +6,8 @@ import com.flxrs.dankchat.data.toUserName
 import com.flxrs.dankchat.di.DispatchersProvider
 import com.flxrs.dankchat.di.WebSocketOkHttpClient
 import com.flxrs.dankchat.preferences.DankChatPreferenceStore
+import com.flxrs.dankchat.utils.AppLifecycleListener
+import com.flxrs.dankchat.utils.AppLifecycleListener.AppLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +19,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -34,6 +38,7 @@ import kotlin.time.Duration.Companion.seconds
 class StreamSyncRepository(
     @Named(type = WebSocketOkHttpClient::class) private val okHttpClient: OkHttpClient,
     private val preferenceStore: DankChatPreferenceStore,
+    private val appLifecycleListener: AppLifecycleListener,
     private val json: Json,
     private val dispatchersProvider: DispatchersProvider,
 ) {
@@ -44,8 +49,24 @@ class StreamSyncRepository(
     )
     val syncedChannel: SharedFlow<UserName> = _syncedChannel.asSharedFlow()
 
+    private val refreshMutex = Mutex()
     private var webSocket: WebSocket? = null
     private var reconnectJob: Job? = null
+
+    @Volatile
+    private var isSocketOpen = false
+
+    @Volatile
+    private var currentTopic: String = ""
+
+    @Volatile
+    private var lastMessageId: String? = null
+
+    @Volatile
+    private var lastPollAtMillis: Long = 0L
+
+    @Volatile
+    private var backgroundedAtMillis: Long = 0L
 
     @Serializable
     private data class NtfyMessage(
@@ -55,27 +76,62 @@ class StreamSyncRepository(
         val message: String? = null,
     )
 
+    private data class SyncedEntry(
+        val id: String?,
+        val channel: UserName,
+    )
+
     init {
         scope.launch {
             preferenceStore.pcSyncTopicFlow.collectLatest { topic ->
-                connectWebSocket(topic, pollCached = true)
+                lastMessageId = null
+                lastPollAtMillis = 0L
+                connectWebSocket(topic, pollCached = true, forceEmit = true)
+            }
+        }
+        scope.launch {
+            appLifecycleListener.appState.collect { state ->
+                when (state) {
+                    AppLifecycle.Background -> {
+                        backgroundedAtMillis = System.currentTimeMillis()
+                    }
+
+                    AppLifecycle.Foreground -> {
+                        val wasAwayMs = if (backgroundedAtMillis > 0L) {
+                            System.currentTimeMillis() - backgroundedAtMillis
+                        } else {
+                            0L
+                        }
+                        backgroundedAtMillis = 0L
+                        if (wasAwayMs > 0L) {
+                            refreshLatestChannel(
+                                forceEmit = wasAwayMs >= FORCE_SYNC_AWAY_MS,
+                                forceReconnectSocket = !isSocketOpen || wasAwayMs >= RECONNECT_WS_AWAY_MS,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    private fun connectWebSocket(topic: String, pollCached: Boolean = false) {
+    private fun connectWebSocket(topic: String, pollCached: Boolean = false, forceEmit: Boolean = false) {
         reconnectJob?.cancel()
         webSocket?.cancel()
         webSocket = null
+        isSocketOpen = false
 
-        if (topic.isBlank()) return
+        if (topic.isBlank()) {
+            currentTopic = ""
+            return
+        }
 
         val cleanTopic = toNtfyTopic(topic)
+        currentTopic = cleanTopic
+
         if (pollCached) {
             scope.launch {
-                fetchLatestChannel(cleanTopic)?.let { channel ->
-                    _syncedChannel.tryEmit(channel)
-                }
+                pollAndEmitIfNeeded(cleanTopic, forceEmit = forceEmit)
             }
         }
 
@@ -86,20 +142,35 @@ class StreamSyncRepository(
         webSocket = okHttpClient.newWebSocket(
             request,
             object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (this@StreamSyncRepository.webSocket === webSocket) {
+                        isSocketOpen = true
+                    }
+                }
+
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    parseChannelFromNtfyLine(text)?.let { channel ->
-                        Log.d(TAG, "Received real-time synced channel: $channel")
-                        _syncedChannel.tryEmit(channel)
+                    parseNtfyEntry(text)?.let { entry ->
+                        Log.d(TAG, "Received real-time synced channel: ${entry.channel}")
+                        if (entry.id != null) {
+                            lastMessageId = entry.id
+                        }
+                        _syncedChannel.tryEmit(entry.channel)
                     }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    scheduleReconnect(cleanTopic)
+                    if (this@StreamSyncRepository.webSocket === webSocket) {
+                        isSocketOpen = false
+                        scheduleReconnect(cleanTopic)
+                    }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     Log.w(TAG, "Stream sync WebSocket failure: ${t.message}")
-                    scheduleReconnect(cleanTopic)
+                    if (this@StreamSyncRepository.webSocket === webSocket) {
+                        isSocketOpen = false
+                        scheduleReconnect(cleanTopic)
+                    }
                 }
             }
         )
@@ -110,22 +181,44 @@ class StreamSyncRepository(
         reconnectJob = scope.launch {
             delay(5.seconds)
             if (isActive && preferenceStore.pcSyncTopic.isNotBlank() && toNtfyTopic(preferenceStore.pcSyncTopic) == topic) {
-                connectWebSocket(topic)
+                connectWebSocket(topic, pollCached = true, forceEmit = false)
             }
         }
     }
 
-    suspend fun refreshLatestChannel(): UserName? = withContext(dispatchersProvider.io) {
+    suspend fun refreshLatestChannel(
+        forceEmit: Boolean = true,
+        forceReconnectSocket: Boolean = true,
+    ): UserName? = withContext(dispatchersProvider.io) {
         val rawId = preferenceStore.pcSyncTopic.trim()
         if (rawId.isBlank()) return@withContext null
         val cleanTopic = toNtfyTopic(rawId)
-        // Re-ensure WebSocket is connected in case it got stuck
-        connectWebSocket(rawId)
-        val latest = fetchLatestChannel(cleanTopic)
-        if (latest != null) {
-            _syncedChannel.tryEmit(latest)
+
+        if (forceReconnectSocket || !isSocketOpen || webSocket == null || currentTopic != cleanTopic) {
+            connectWebSocket(rawId, pollCached = false)
         }
-        latest
+
+        pollAndEmitIfNeeded(cleanTopic, forceEmit = forceEmit)
+    }
+
+    private suspend fun pollAndEmitIfNeeded(cleanTopic: String, forceEmit: Boolean): UserName? = refreshMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!forceEmit && (now - lastPollAtMillis) < MIN_POLL_INTERVAL_MS) {
+            return@withLock _syncedChannel.replayCache.lastOrNull()
+        }
+
+        val latest = fetchLatestChannelEntry(cleanTopic)
+        lastPollAtMillis = System.currentTimeMillis()
+        if (latest != null) {
+            val isNewMessage = latest.id == null || latest.id != lastMessageId
+            if (latest.id != null) {
+                lastMessageId = latest.id
+            }
+            if (forceEmit || isNewMessage) {
+                _syncedChannel.tryEmit(latest.channel)
+            }
+        }
+        latest?.channel
     }
 
     private fun toNtfyTopic(syncId: String): String {
@@ -137,7 +230,7 @@ class StreamSyncRepository(
         }
     }
 
-    private suspend fun fetchLatestChannel(topic: String): UserName? = withContext(dispatchersProvider.io) {
+    private suspend fun fetchLatestChannelEntry(topic: String): SyncedEntry? = withContext(dispatchersProvider.io) {
         runCatching {
             val request = Request.Builder()
                 .url("https://ntfy.sh/$topic/json?poll=1&since=all")
@@ -148,7 +241,7 @@ class StreamSyncRepository(
                 if (!response.isSuccessful) return@use null
                 val body = response.body.string()
                 body.lineSequence()
-                    .mapNotNull { line -> parseChannelFromNtfyLine(line) }
+                    .mapNotNull { line -> parseNtfyEntry(line) }
                     .lastOrNull()
             }
         }.onFailure {
@@ -156,7 +249,7 @@ class StreamSyncRepository(
         }.getOrNull()
     }
 
-    private fun parseChannelFromNtfyLine(line: String): UserName? {
+    private fun parseNtfyEntry(line: String): SyncedEntry? {
         if (line.isBlank()) return null
         val msg = runCatching { json.decodeFromString<NtfyMessage>(line) }.getOrNull() ?: return null
         if (msg.event != "message") return null
@@ -167,11 +260,14 @@ class StreamSyncRepository(
         if (rawTrimmed.any(Char::isUpperCase)) {
             preferenceStore.recordOpenedChannel(userName, rawTrimmed)
         }
-        return userName
+        return SyncedEntry(id = msg.id, channel = userName)
     }
 
     companion object {
         private const val TAG = "StreamSyncRepository"
+        private const val MIN_POLL_INTERVAL_MS = 1_500L
+        private const val RECONNECT_WS_AWAY_MS = 30_000L
+        private const val FORCE_SYNC_AWAY_MS = 60_000L
         private val CHANNEL_REGEX = Regex("^[a-z0-9_]{1,25}$")
         private val RESERVED_PATHS = setOf(
             "directory", "videos", "settings", "drops", "inventory", "subscriptions",
@@ -198,7 +294,7 @@ class StreamSyncRepository(
                 const TOPIC = '$topic';
                 const NTFY_URL = 'https://ntfy.sh/' + TOPIC;
                 const RESERVED = new Set([
-                    'directory', 'videos', 'settings', 'drops', 'inventory', 'subscriptions',
+                    'directory', 'videos', 'settings', 'drops', 'inventory', "subscriptions",
                     'wallet', 'search', 'downloads', 'jobs', 'p', 'u', 'friends', 'messages',
                     'prime', 'turbo', 'login', 'signup', 'activate', 'embed', 'products'
                 ]);
@@ -272,4 +368,3 @@ class StreamSyncRepository(
         """.trimIndent()
     }
 }
-

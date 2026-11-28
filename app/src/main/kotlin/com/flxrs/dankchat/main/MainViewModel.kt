@@ -98,6 +98,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import org.koin.android.annotation.KoinViewModel
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 @KoinViewModel
@@ -121,6 +122,8 @@ class MainViewModel(
 
     private var fetchTimerJob: Job? = null
     private var lastDataLoadingJob: Job? = null
+    private val loadedChannelData = ConcurrentHashMap.newKeySet<UserName>()
+    private var lastPausedAtMillis: Long = 0L
 
     var started = false
 
@@ -304,22 +307,22 @@ class MainViewModel(
                     setActiveChannel(null)
                 }
                 val currentChannels = chatRepository.channels.value ?: return@collect
-                if (currentChannels == targetChannels) {
-                    return@collect
+                if (currentChannels != targetChannels) {
+                    val addedChannels = targetChannels - currentChannels.toSet()
+                    addedChannels.forEach { channel ->
+                        chatRepository.joinChannel(channel)
+                    }
+
+                    val removedChannels = chatRepository.updateChannels(targetChannels)
+                    if (removedChannels.isNotEmpty()) {
+                        loadedChannelData.removeAll(removedChannels.toSet())
+                        dataRepository.removeChannels(removedChannels)
+                    }
                 }
 
-                val addedChannels = targetChannels - currentChannels.toSet()
-                addedChannels.forEach { channel ->
-                    chatRepository.joinChannel(channel)
-                }
-
-                val removedChannels = chatRepository.updateChannels(targetChannels)
-                if (removedChannels.isNotEmpty()) {
-                    dataRepository.removeChannels(removedChannels)
-                }
-
-                if (addedChannels.isNotEmpty() && started && dankChatPreferenceStore.hasMessageHistoryAcknowledged) {
-                    loadData(addedChannels)
+                val unloadedChannels = targetChannels.filter { it !in loadedChannelData }
+                if (unloadedChannels.isNotEmpty() && started && dankChatPreferenceStore.hasMessageHistoryAcknowledged) {
+                    loadData(unloadedChannels)
                 }
             }
         }
@@ -402,21 +405,78 @@ class MainViewModel(
     }
 
     suspend fun syncLatestStream(): UserName? {
-        val latest = streamSyncRepository.refreshLatestChannel()
+        val latest = streamSyncRepository.refreshLatestChannel(forceEmit = true, forceReconnectSocket = true)
         if (latest != null) {
             val wasAlreadyActive = activeChannel.value == latest && dankChatPreferenceStore.channels == listOf(latest)
             switchToSingleChannel(latest)
             if (wasAlreadyActive) {
+                loadedChannelData.remove(latest)
                 reconnect()
                 loadData(listOf(latest))
             }
         } else {
             activeChannel.value?.let { current ->
+                loadedChannelData.remove(current)
                 reconnect()
                 loadData(listOf(current))
             }
         }
         return latest ?: activeChannel.value
+    }
+
+    fun refreshActiveOrSyncedChannel() {
+        viewModelScope.launch {
+            if (!_isSyncLocked.value) {
+                syncLatestStream()
+            } else {
+                val current = activeChannel.value
+                reconnect()
+                if (current != null) {
+                    loadedChannelData.remove(current)
+                    loadData(listOf(current))
+                }
+            }
+        }
+    }
+
+    fun onAppPaused() {
+        lastPausedAtMillis = System.currentTimeMillis()
+        cancelStreamData()
+    }
+
+    fun onAppResumed() {
+        fetchStreamData()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val pausedDurationMs = if (lastPausedAtMillis > 0L) now - lastPausedAtMillis else 0L
+            lastPausedAtMillis = 0L
+
+            if (!_isSyncLocked.value) {
+                val forceSync = pausedDurationMs >= RESUME_FORCE_SYNC_MS || activeChannel.value == null
+                val latest = streamSyncRepository.refreshLatestChannel(
+                    forceEmit = forceSync,
+                    forceReconnectSocket = pausedDurationMs >= RESUME_RECONNECT_SYNC_WS_MS,
+                )
+                if (latest != null && !_isSyncLocked.value && forceSync) {
+                    switchToSingleChannel(latest)
+                }
+            }
+
+            if (pausedDurationMs >= RESUME_RECONNECT_CHAT_MS) {
+                chatRepository.reconnectIfNecessary()
+                dataRepository.reconnectIfNecessary()
+            }
+
+            val current = activeChannel.value
+            if (current != null &&
+                current !in loadedChannelData &&
+                started &&
+                dankChatPreferenceStore.hasMessageHistoryAcknowledged &&
+                lastDataLoadingJob?.isActive != true
+            ) {
+                loadData(listOf(current))
+            }
+        }
     }
 
     val events = eventChannel.receiveAsFlow()
@@ -615,6 +675,20 @@ class MainViewModel(
     private val followRefreshTrigger = MutableStateFlow(0)
 
     init {
+        viewModelScope.launch {
+            activeRoomState.collect { roomState ->
+                val channel = roomState?.channel ?: return@collect
+                if (started &&
+                    dankChatPreferenceStore.hasMessageHistoryAcknowledged &&
+                    channel == activeChannel.value &&
+                    channel !in loadedChannelData &&
+                    lastDataLoadingJob?.isActive != true
+                ) {
+                    loadData(listOf(channel))
+                }
+            }
+        }
+
         // Keep the follow status of the active channel up to date while followers-only mode is active and it matters for us
         viewModelScope.launch {
             val targetFlow = combine(activeChannel, activeRoomState, userStateRepository.userState) { channel, roomState, userState ->
@@ -820,6 +894,15 @@ class MainViewModel(
                 }.toTypedArray()
             )
 
+            val failedSevenTvChannels = dataRepository.dataLoadingFailures.value
+                .mapNotNull { (it.step as? DataLoadingStep.ChannelSevenTVEmotes)?.channel }
+                .toSet()
+            channels.forEach { resolved ->
+                if (resolved.name !in failedSevenTvChannels) {
+                    loadedChannelData += resolved.name
+                }
+            }
+
             chatRepository.reparseAllEmotesAndBadges()
 
             if (!isLoggedIn) {
@@ -840,7 +923,7 @@ class MainViewModel(
         lastDataLoadingJob?.cancel()
         lastDataLoadingJob = viewModelScope.launch {
             clearDataLoadingStates(DataLoadingState.Loading)
-            dataLoadingFailures.map {
+            (dataLoadingFailures.map {
                 async {
                     Log.d(TAG, "Retrying data loading step: $it")
                     when (it.step) {
@@ -862,7 +945,19 @@ class MainViewModel(
                         is ChatLoadingStep.RecentMessages -> chatRepository.loadRecentMessagesIfEnabled(it.step.channel)
                     }
                 }
-            }.awaitAll()
+            }).awaitAll()
+
+            val retriedSevenTvChannels = dataLoadingFailures
+                .mapNotNull { (it.step as? DataLoadingStep.ChannelSevenTVEmotes)?.channel }
+                .toSet()
+            val failedSevenTvChannels = dataRepository.dataLoadingFailures.value
+                .mapNotNull { (it.step as? DataLoadingStep.ChannelSevenTVEmotes)?.channel }
+                .toSet()
+            retriedSevenTvChannels.forEach { retried ->
+                if (retried !in failedSevenTvChannels) {
+                    loadedChannelData += retried
+                }
+            }
 
             chatRepository.reparseAllEmotesAndBadges()
 
@@ -991,10 +1086,12 @@ class MainViewModel(
 
     fun updateChannels(channels: List<UserName>) = viewModelScope.launch {
         val removed = chatRepository.updateChannels(channels)
+        loadedChannelData.removeAll(removed.toSet())
         dataRepository.removeChannels(removed)
     }
 
     fun closeAndReconnect() {
+        loadedChannelData.clear()
         chatRepository.closeAndReconnect()
         if (dankChatPreferenceStore.isLoggedIn) {
             fetchStreamData()
@@ -1004,6 +1101,7 @@ class MainViewModel(
 
     @SuppressLint("BuildListAdds")
     fun reloadEmotes(channelName: UserName) = viewModelScope.launch {
+        loadedChannelData.remove(channelName)
         val isLoggedIn = dankChatPreferenceStore.isLoggedIn
         dataLoadingStateChannel.send(DataLoadingState.Loading)
         isDataLoading.update { true }
@@ -1029,6 +1127,15 @@ class MainViewModel(
             }
         }.joinAll()
 
+        if (channel != null) {
+            val failedSevenTvChannels = dataRepository.dataLoadingFailures.value
+                .mapNotNull { (it.step as? DataLoadingStep.ChannelSevenTVEmotes)?.channel }
+                .toSet()
+            if (channelName !in failedSevenTvChannels) {
+                loadedChannelData += channelName
+            }
+        }
+
         chatRepository.reparseAllEmotesAndBadges()
 
         if (!isLoggedIn) {
@@ -1036,7 +1143,7 @@ class MainViewModel(
             return@launch
         }
 
-        val channels = channels.value ?: listOf(channel)
+        val channels = channels.value ?: listOfNotNull(channel?.name)
         val userState = userStateRepository.tryGetUserStateOrFallback(minChannelsSize = channels.size)
         userState?.let {
             dataRepository.loadUserStateEmotes(userState.globalEmoteSets, userState.followerEmoteSets)
@@ -1291,5 +1398,8 @@ class MainViewModel(
         private val STREAM_REFRESH_RATE = 30.seconds
         private const val MILLIS_PER_MINUTE = 60_000L
         private val FOLLOW_STATUS_RECHECK_RATE = 30.seconds
+        private const val RESUME_RECONNECT_CHAT_MS = 15_000L
+        private const val RESUME_RECONNECT_SYNC_WS_MS = 30_000L
+        private const val RESUME_FORCE_SYNC_MS = 60_000L
     }
 }

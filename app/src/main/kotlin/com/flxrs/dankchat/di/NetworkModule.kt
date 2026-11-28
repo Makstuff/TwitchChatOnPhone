@@ -53,6 +53,7 @@ class NetworkModule {
     @Named(type = WebSocketOkHttpClient::class)
     fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
         .callTimeout(20.seconds.toJavaDuration())
+        .pingInterval(30.seconds.toJavaDuration())
         .build()
 
     @Single

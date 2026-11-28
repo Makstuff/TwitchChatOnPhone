@@ -74,17 +74,39 @@ class EmoteRepository(
 
     private val emotes = ConcurrentHashMap<UserName, MutableStateFlow<Emotes>>()
 
+    @Volatile
+    private var cachedFFZGlobalEmotes: List<GenericEmote> = emptyList()
+
+    @Volatile
+    private var cachedBTTVGlobalEmotes: List<GenericEmote> = emptyList()
+
+    @Volatile
+    private var cachedSevenTVGlobalEmotes: List<GenericEmote> = emptyList()
+
     val badgeCache = LruCache<String, Drawable>(64)
     val layerCache = LruCache<String, LayerDrawable>(256)
     val gifCallback = MultiCallback()
 
-    fun getEmotes(channel: UserName): StateFlow<Emotes> = emotes.getOrPut(channel) { MutableStateFlow(Emotes()) }
+    private fun defaultEmotes(): Emotes = Emotes(
+        ffzGlobalEmotes = cachedFFZGlobalEmotes,
+        bttvGlobalEmotes = cachedBTTVGlobalEmotes,
+        sevenTvGlobalEmotes = cachedSevenTVGlobalEmotes,
+    )
+
+    private fun getOrCreateEmotesFlow(channel: UserName): MutableStateFlow<Emotes> =
+        emotes.getOrPut(channel) { MutableStateFlow(defaultEmotes()) }
+
+    fun getEmotes(channel: UserName): StateFlow<Emotes> = getOrCreateEmotesFlow(channel)
     fun createFlowsIfNecessary(channels: List<UserName>) {
-        channels.forEach { emotes.putIfAbsent(it, MutableStateFlow(Emotes())) }
+        channels.forEach { getOrCreateEmotesFlow(it) }
     }
 
     fun removeChannel(channel: UserName) {
         emotes.remove(channel)
+    }
+
+    fun removeSevenTVUserDetails(channel: UserName) {
+        sevenTvChannelDetails.remove(channel)
     }
 
     fun parse3rdPartyEmotes(message: String, channel: UserName, withTwitch: Boolean = false): List<ChatMessageEmote> {
@@ -283,10 +305,13 @@ class EmoteRepository(
         dankChatBadges.addAll(dto)
     }
 
-    fun getChannelForSevenTVEmoteSet(emoteSetId: String): UserName? = sevenTvChannelDetails
-        .entries
-        .find { (_, details) -> details.activeEmoteSetId == emoteSetId }
-        ?.key
+    fun getChannelForSevenTVEmoteSet(emoteSetId: String): UserName? =
+        sevenTvChannelDetails.entries
+            .firstOrNull { (channel, details) -> details.activeEmoteSetId == emoteSetId && emotes.containsKey(channel) }
+            ?.key
+            ?: sevenTvChannelDetails.entries
+                .find { (_, details) -> details.activeEmoteSetId == emoteSetId }
+                ?.key
 
     fun getSevenTVUserDetails(channel: UserName): SevenTVUserDetails? = sevenTvChannelDetails[channel]
 
@@ -332,7 +357,7 @@ class EmoteRepository(
                     parseFFZEmote(it, channel)
                 }
             }
-        emotes[channel]?.update {
+        getOrCreateEmotesFlow(channel).update {
             it.copy(ffzChannelEmotes = ffzEmotes)
         }
         ffzResult.room.modBadgeUrls?.let {
@@ -353,6 +378,7 @@ class EmoteRepository(
                     parseFFZEmote(emote, channel = null)
                 }
             }
+        cachedFFZGlobalEmotes = ffzGlobalEmotes
         emotes.values.forEach { flow ->
             flow.update {
                 it.copy(ffzGlobalEmotes = ffzGlobalEmotes)
@@ -362,13 +388,14 @@ class EmoteRepository(
 
     suspend fun setBTTVEmotes(channel: UserName, channelDisplayName: DisplayName, bttvResult: BTTVChannelDto) = withContext(Dispatchers.Default) {
         val bttvEmotes = (bttvResult.emotes + bttvResult.sharedEmotes).map { parseBTTVEmote(it, channelDisplayName) }
-        emotes[channel]?.update {
+        getOrCreateEmotesFlow(channel).update {
             it.copy(bttvChannelEmotes = bttvEmotes)
         }
     }
 
     suspend fun setBTTVGlobalEmotes(globalEmotes: List<BTTVGlobalEmoteDto>) = withContext(Dispatchers.Default) {
         val bttvGlobalEmotes = globalEmotes.map { parseBTTVGlobalEmote(it) }
+        cachedBTTVGlobalEmotes = bttvGlobalEmotes
         emotes.values.forEach { flow ->
             flow.update {
                 it.copy(bttvGlobalEmotes = bttvGlobalEmotes)
@@ -377,7 +404,14 @@ class EmoteRepository(
     }
 
     suspend fun setSevenTVEmotes(channel: UserName, userDto: SevenTVUserDto) = withContext(Dispatchers.Default) {
-        val emoteSetId = userDto.emoteSet?.id ?: return@withContext
+        val emoteSetId = userDto.emoteSet?.id
+        if (emoteSetId == null) {
+            sevenTvChannelDetails.remove(channel)
+            getOrCreateEmotesFlow(channel).update {
+                it.copy(sevenTvChannelEmotes = emptyList())
+            }
+            return@withContext
+        }
         val emoteList = userDto.emoteSet.emotes.orEmpty()
 
         sevenTvChannelDetails[channel] = SevenTVUserDetails(
@@ -388,10 +422,10 @@ class EmoteRepository(
         val sevenTvEmotes = emoteList
             .filterUnlistedIfEnabled()
             .mapNotNull { emote ->
-                parseSevenTVEmote(emote, EmoteType.ChannelSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.takeIf { emote.name != it }))
+                parseSevenTVEmote(emote, EmoteType.ChannelSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.ifBlank { null }?.takeIf { emote.name != it }))
             }
 
-        emotes[channel]?.update {
+        getOrCreateEmotesFlow(channel).update {
             it.copy(sevenTvChannelEmotes = sevenTvEmotes)
         }
     }
@@ -405,10 +439,10 @@ class EmoteRepository(
             .orEmpty()
             .filterUnlistedIfEnabled()
             .mapNotNull { emote ->
-                parseSevenTVEmote(emote, EmoteType.ChannelSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.takeIf { emote.name != it }))
+                parseSevenTVEmote(emote, EmoteType.ChannelSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.ifBlank { null }?.takeIf { emote.name != it }))
             }
 
-        emotes[channel]?.update {
+        getOrCreateEmotesFlow(channel).update {
             it.copy(sevenTvChannelEmotes = sevenTvEmotes)
         }
     }
@@ -417,10 +451,10 @@ class EmoteRepository(
         val addedEmotes = event.added
             .filterUnlistedIfEnabled()
             .mapNotNull { emote ->
-                parseSevenTVEmote(emote, EmoteType.ChannelSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.takeIf { emote.name != it }))
+                parseSevenTVEmote(emote, EmoteType.ChannelSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.ifBlank { null }?.takeIf { emote.name != it }))
             }
 
-        emotes[channel]?.update { emotes ->
+        getOrCreateEmotesFlow(channel).update { emotes ->
             val updated = emotes.sevenTvChannelEmotes.mapNotNull { emote ->
 
                 if (event.removed.any { emote.id == it.id }) {
@@ -447,9 +481,10 @@ class EmoteRepository(
         val sevenTvGlobalEmotes = sevenTvResult
             .filterUnlistedIfEnabled()
             .mapNotNull { emote ->
-                parseSevenTVEmote(emote, EmoteType.GlobalSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.takeIf { emote.name != it }))
+                parseSevenTVEmote(emote, EmoteType.GlobalSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.ifBlank { null }?.takeIf { emote.name != it }))
             }
 
+        cachedSevenTVGlobalEmotes = sevenTvGlobalEmotes
         emotes.values.forEach { flow ->
             flow.update {
                 it.copy(sevenTvGlobalEmotes = sevenTvGlobalEmotes)
@@ -657,10 +692,13 @@ class EmoteRepository(
                 size to it.emoteUrlWithFallback(base, size, data.animated)
             }
 
+        val url = urls["4x"] ?: urls["3x"] ?: urls["2x"] ?: urls["1x"] ?: return null
+        val lowResUrl = urls["2x"] ?: urls["1x"] ?: urls["3x"] ?: url
+
         return GenericEmote(
             code = emote.name,
-            url = urls["4x"] ?: return null,
-            lowResUrl = urls["2x"] ?: urls["1x"] ?: return null,
+            url = url,
+            lowResUrl = lowResUrl,
             id = emote.id,
             scale = 1,
             emoteType = type,

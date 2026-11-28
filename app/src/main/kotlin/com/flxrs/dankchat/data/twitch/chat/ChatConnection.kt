@@ -157,6 +157,7 @@ class ChatConnection(
 
     fun close() {
         connected = false
+        connecting = false
         socket?.close(1000, null) ?: socket?.cancel()
     }
 

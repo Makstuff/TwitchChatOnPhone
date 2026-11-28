@@ -8,8 +8,8 @@ import kotlinx.serialization.Serializable
 data class SevenTVEmoteDto(
     val id: String,
     val name: String,
-    val flags: Long,
-    val data: SevenTVEmoteDataDto?
+    val flags: Long = 0L,
+    val data: SevenTVEmoteDataDto? = null,
 ) {
     val isZeroWidth get() = (ZERO_WIDTH_FLAG and flags) == ZERO_WIDTH_FLAG
 

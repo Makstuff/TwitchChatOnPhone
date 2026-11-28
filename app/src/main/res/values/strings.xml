@@ -522,4 +522,7 @@
     <string name="browser_extension">Browser extension</string>
     <string name="browser_chrome">Chrome</string>
     <string name="browser_firefox">Firefox</string>
+    <string name="update_notification_channel_name">App updates</string>
+    <string name="update_notification_title">Update available (v%1$s)</string>
+    <string name="update_notification_message">Tap to download the newest APK</string>
 </resources>

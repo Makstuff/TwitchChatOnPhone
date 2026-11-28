@@ -7,12 +7,12 @@ import kotlinx.serialization.Serializable
 @Keep
 @Serializable
 data class SevenTVEmoteDataDto(
-    val listed: Boolean,
-    val animated: Boolean,
-    val flags: Long,
+    val listed: Boolean = true,
+    val animated: Boolean = false,
+    val flags: Long = 0L,
     val host: SevenTVEmoteHostDto,
-    val owner: SevenTVEmoteOwnerDto?,
-    @SerialName("name") val baseName: String,
+    val owner: SevenTVEmoteOwnerDto? = null,
+    @SerialName("name") val baseName: String = "",
 ) {
 
     val isTwitchDisallowed get() = (TWITCH_DISALLOWED_FLAG and flags) == TWITCH_DISALLOWED_FLAG

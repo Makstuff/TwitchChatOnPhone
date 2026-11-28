@@ -176,6 +176,7 @@ class SevenTVEventApiClient(
 
     fun close() {
         connected = false
+        connecting = false
         socket?.close(1000, null) ?: socket?.cancel()
         socket = null
     }
@@ -196,6 +197,7 @@ class SevenTVEventApiClient(
     }
 
     private fun start() {
+        connecting = true
         socket = client.newWebSocket(request, EventApiWebSocketListener())
     }
 
