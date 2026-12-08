@@ -116,5 +116,15 @@ internal class ChatRestrictionRepositoryTest {
         assertIs<FollowStatus.Following>(repository.followStatus.value[channel])
         coVerify(exactly = 1) { helixApiClient.getFollowedChannel(userId, channelId) }
     }
+
+    @Test
+    fun `handleOwnMessage clears NotFollowing status`() {
+        val notice = IrcMessage.parse("@msg-id=msg_followersonly :tmi.twitch.tv NOTICE #$channel :This room is in followers-only mode.")
+        repository.handleNotice(notice)
+        assertIs<FollowStatus.NotFollowing>(repository.followStatus.value[channel])
+
+        repository.handleOwnMessage(channel)
+        assertNull(repository.followStatus.value[channel])
+    }
 }
 

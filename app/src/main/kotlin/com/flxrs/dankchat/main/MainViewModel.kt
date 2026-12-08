@@ -321,7 +321,7 @@ class MainViewModel(
                 }
 
                 val unloadedChannels = targetChannels.filter { it !in loadedChannelData }
-                if (unloadedChannels.isNotEmpty() && started && dankChatPreferenceStore.hasMessageHistoryAcknowledged) {
+                if (unloadedChannels.isNotEmpty() && dankChatPreferenceStore.hasMessageHistoryAcknowledged) {
                     loadData(unloadedChannels)
                 }
             }
@@ -465,12 +465,14 @@ class MainViewModel(
             if (pausedDurationMs >= RESUME_RECONNECT_CHAT_MS) {
                 chatRepository.reconnectIfNecessary()
                 dataRepository.reconnectIfNecessary()
+                if (dankChatPreferenceStore.isLoggedIn && userStateRepository.userState.value.globalEmoteSets.isEmpty()) {
+                    activeChannel.value?.let { loadedChannelData.remove(it) }
+                }
             }
 
             val current = activeChannel.value
             if (current != null &&
                 current !in loadedChannelData &&
-                started &&
                 dankChatPreferenceStore.hasMessageHistoryAcknowledged &&
                 lastDataLoadingJob?.isActive != true
             ) {
@@ -620,7 +622,7 @@ class MainViewModel(
 
                     is FollowStatus.NotFollowing -> add(ChatRestriction.FollowersOnly(minutes = followDuration, isCertain = true))
                     is FollowStatus.Unknown,
-                    null                         -> add(ChatRestriction.FollowersOnly(minutes = followDuration, isCertain = false))
+                    null                         -> Unit
                 }
             }
 
@@ -678,8 +680,7 @@ class MainViewModel(
         viewModelScope.launch {
             activeRoomState.collect { roomState ->
                 val channel = roomState?.channel ?: return@collect
-                if (started &&
-                    dankChatPreferenceStore.hasMessageHistoryAcknowledged &&
+                if (dankChatPreferenceStore.hasMessageHistoryAcknowledged &&
                     channel == activeChannel.value &&
                     channel !in loadedChannelData &&
                     lastDataLoadingJob?.isActive != true
@@ -863,7 +864,7 @@ class MainViewModel(
         }
     }
 
-    fun loadData(channelList: List<UserName> = channels.value.orEmpty()) {
+    fun loadData(channelList: List<UserName> = channels.value.orEmpty(), retryAttempt: Int = 0) {
         val isLoggedIn = dankChatPreferenceStore.isLoggedIn
 
         lastDataLoadingJob?.cancel()
@@ -894,25 +895,50 @@ class MainViewModel(
                 }.toTypedArray()
             )
 
-            val failedSevenTvChannels = dataRepository.dataLoadingFailures.value
-                .mapNotNull { (it.step as? DataLoadingStep.ChannelSevenTVEmotes)?.channel }
-                .toSet()
+            val dataFailures = dataRepository.dataLoadingFailures.value
+            val hasGlobalEmoteFailure = dataFailures.any {
+                it.step is DataLoadingStep.GlobalSevenTVEmotes ||
+                    it.step is DataLoadingStep.GlobalBTTVEmotes ||
+                    it.step is DataLoadingStep.GlobalFFZEmotes
+            }
+            val failedEmoteChannels = dataFailures.mapNotNull {
+                when (val step = it.step) {
+                    is DataLoadingStep.ChannelSevenTVEmotes -> step.channel
+                    is DataLoadingStep.ChannelBTTVEmotes    -> step.channel
+                    is DataLoadingStep.ChannelFFZEmotes     -> step.channel
+                    else                                    -> null
+                }
+            }.toSet()
             channels.forEach { resolved ->
-                if (resolved.name !in failedSevenTvChannels) {
+                if (!hasGlobalEmoteFailure && resolved.name !in failedEmoteChannels) {
                     loadedChannelData += resolved.name
                 }
             }
 
             chatRepository.reparseAllEmotesAndBadges()
 
-            if (!isLoggedIn) {
-                checkFailuresAndEmitState()
-                return@launch
+            val shouldAutoRetry = retryAttempt < MAX_DATA_LOAD_AUTO_RETRIES &&
+                channelList.isNotEmpty() &&
+                (channels.size < channelList.size || hasGlobalEmoteFailure || failedEmoteChannels.isNotEmpty())
+
+            if (isLoggedIn) {
+                val userState = userStateRepository.tryGetUserStateOrFallback(minChannelsSize = channelList.size)
+                userState?.let {
+                    dataRepository.loadUserStateEmotes(userState.globalEmoteSets, userState.followerEmoteSets)
+                }
             }
 
-            val userState = userStateRepository.tryGetUserStateOrFallback(minChannelsSize = channelList.size)
-            userState?.let {
-                dataRepository.loadUserStateEmotes(userState.globalEmoteSets, userState.followerEmoteSets)
+            if (shouldAutoRetry) {
+                delay(DATA_LOAD_AUTO_RETRY_DELAY)
+                val active = activeChannel.value
+                val targetToRetry = when {
+                    active != null && active in channelList -> listOf(active)
+                    else                                    -> channelList
+                }
+                if (targetToRetry.any { it !in loadedChannelData }) {
+                    loadData(targetToRetry, retryAttempt = retryAttempt + 1)
+                    return@launch
+                }
             }
 
             checkFailuresAndEmitState()
@@ -1401,5 +1427,7 @@ class MainViewModel(
         private const val RESUME_RECONNECT_CHAT_MS = 15_000L
         private const val RESUME_RECONNECT_SYNC_WS_MS = 30_000L
         private const val RESUME_FORCE_SYNC_MS = 60_000L
+        private const val MAX_DATA_LOAD_AUTO_RETRIES = 2
+        private val DATA_LOAD_AUTO_RETRY_DELAY = 2.seconds
     }
 }

@@ -117,6 +117,34 @@
     .last-sync-time:empty {
       display: none;
     }
+    .qr-box {
+      margin-top: 10px;
+      padding: 10px;
+      border: 1px solid #3a3a3d;
+      border-radius: 6px;
+      background: #0e0e10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .qr-label {
+      font-size: 11px;
+      color: #adadb8;
+      text-align: center;
+    }
+    .qr-link {
+      display: inline-block;
+      line-height: 0;
+      border-radius: 6px;
+      background: #ffffff;
+      padding: 4px;
+    }
+    .qr-img {
+      display: block;
+      width: 144px;
+      height: 144px;
+    }
   </style>
 </head>
 <body>
@@ -135,6 +163,12 @@
     <div class="last-sync-label">Last notification on ntfy</div>
     <div id="lastSyncChannel" class="last-sync-channel muted">Checking...</div>
     <div id="lastSyncTime" class="last-sync-time"></div>
+  </div>
+  <div class="qr-box">
+    <div class="qr-label">Scan to download Android app</div>
+    <a class="qr-link" href="https://github.com/Makstuff/TwitchChatOnPhone/releases/latest/download/Twitch-Chat-on-Phone.apk" target="_blank" rel="noopener noreferrer" title="Download Android APK">
+      <img class="qr-img" src="apk-qr.svg" alt="QR code to download Twitch Chat on Phone Android APK" width="144" height="144" />
+    </a>
   </div>
   <script src="popup.js"></script>
 </body>

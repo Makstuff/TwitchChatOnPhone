@@ -669,15 +669,15 @@ class MainFragment : Fragment() {
                 compatInsets
             }
 
-            if (savedInstanceState == null && !mainViewModel.started) {
-                mainViewModel.started = true // TODO ???
+            if (!mainViewModel.started) {
+                mainViewModel.started = true
                 if (!dankChatPreferences.hasMessageHistoryAcknowledged) {
                     navigateSafe(R.id.action_mainFragment_to_messageHistoryDisclaimerDialogFragment)
                 } else {
                     if (initialVisible.isNotEmpty() || dankChatPreferences.pcSyncTopic.isBlank()) {
                         mainViewModel.loadData(initialVisible.map(ChannelWithRename::channel))
                     }
-                    if (dankChatPreferences.pcSyncTopic.isBlank()) {
+                    if (savedInstanceState == null && dankChatPreferences.pcSyncTopic.isBlank()) {
                         showPcSyncConfigDialog()
                     }
                 }

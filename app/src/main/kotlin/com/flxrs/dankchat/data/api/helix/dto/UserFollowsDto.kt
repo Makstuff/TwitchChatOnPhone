@@ -7,6 +7,6 @@ import kotlinx.serialization.Serializable
 @Keep
 @Serializable
 data class UserFollowsDto(
-    @SerialName(value = "total") val total: Int,
-    @SerialName(value = "data") val data: List<UserFollowsDataDto>
+    @SerialName(value = "total") val total: Int = 0,
+    @SerialName(value = "data") val data: List<UserFollowsDataDto> = emptyList(),
 )

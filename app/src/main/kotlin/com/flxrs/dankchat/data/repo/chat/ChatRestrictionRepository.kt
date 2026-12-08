@@ -4,7 +4,10 @@ import android.util.Log
 import com.flxrs.dankchat.data.UserId
 import com.flxrs.dankchat.data.UserName
 import com.flxrs.dankchat.data.api.helix.HelixApiClient
+import com.flxrs.dankchat.data.api.helix.HelixApiException
+import com.flxrs.dankchat.data.api.helix.HelixError
 import com.flxrs.dankchat.data.irc.IrcMessage
+import io.ktor.http.HttpStatusCode
 import com.flxrs.dankchat.data.toUserName
 import com.flxrs.dankchat.data.twitch.message.ModerationMessage
 import com.flxrs.dankchat.preferences.DankChatPreferenceStore
@@ -79,8 +82,12 @@ class ChatRestrictionRepository(
 
     /** Called when one of our own messages showed up in chat, which proves we are able to chat. */
     fun handleOwnMessage(channel: UserName) {
-        if (channel !in _moderation.value) return
-        _moderation.update { it - channel }
+        if (channel in _moderation.value) {
+            _moderation.update { it - channel }
+        }
+        if (_followStatus.value[channel] is FollowStatus.NotFollowing) {
+            _followStatus.update { it - channel }
+        }
     }
 
     fun removeChannel(channel: UserName) {
@@ -112,7 +119,10 @@ class ChatRestrictionRepository(
         val isFresh = !force && when (current) {
             is FollowStatus.Following    -> true
             is FollowStatus.NotFollowing -> now - current.checkedAt < NOT_FOLLOWING_RECHECK.inWholeMilliseconds
-            is FollowStatus.Unknown      -> now - current.checkedAt < UNKNOWN_RECHECK.inWholeMilliseconds
+            is FollowStatus.Unknown      -> {
+                val recheckWindow = if (current.isAuthError) UNKNOWN_AUTH_RECHECK else UNKNOWN_TRANSIENT_RECHECK
+                now - current.checkedAt < recheckWindow.inWholeMilliseconds
+            }
             null                         -> false
         }
         if (isFresh) return@withLock
@@ -124,12 +134,18 @@ class ChatRestrictionRepository(
                     null -> FollowStatus.NotFollowing(now)
                     else -> runCatching { Instant.parse(followedAt).toEpochMilli() }
                         .map { FollowStatus.Following(it) }
-                        .getOrElse { FollowStatus.Unknown(now) }
+                        .getOrElse { FollowStatus.Unknown(now, isAuthError = false) }
                 }
             },
-            onFailure = {
-                Log.d(TAG, "Failed to load follow status for $channel: ${it.message}")
-                FollowStatus.Unknown(now)
+            onFailure = { throwable ->
+                Log.d(TAG, "Failed to load follow status for $channel: ${throwable.message}")
+                val isAuthError = throwable is HelixApiException && (
+                    throwable.status == HttpStatusCode.Unauthorized ||
+                        throwable.error == HelixError.MissingScopes ||
+                        throwable.error == HelixError.UserNotAuthorized ||
+                        throwable.error == HelixError.NotLoggedIn
+                    )
+                FollowStatus.Unknown(now, isAuthError = isAuthError)
             }
         )
         _followStatus.update { it + (channel to status) }
@@ -143,7 +159,8 @@ class ChatRestrictionRepository(
         private val TAG = ChatRestrictionRepository::class.java.simpleName
         private val TIMED_OUT_REGEX = """(\d+)\s+more\s+seconds?""".toRegex(RegexOption.IGNORE_CASE)
         private val NOT_FOLLOWING_RECHECK = 1.minutes
-        private val UNKNOWN_RECHECK = 10.minutes
+        private val UNKNOWN_TRANSIENT_RECHECK = 15.seconds
+        private val UNKNOWN_AUTH_RECHECK = 10.minutes
     }
 }
 
@@ -160,6 +177,6 @@ sealed interface ModerationRestriction {
 sealed interface FollowStatus {
     data class Following(val followedAtMillis: Long) : FollowStatus
     data class NotFollowing(val checkedAt: Long) : FollowStatus
-    data class Unknown(val checkedAt: Long) : FollowStatus
+    data class Unknown(val checkedAt: Long, val isAuthError: Boolean = false) : FollowStatus
 }
 
