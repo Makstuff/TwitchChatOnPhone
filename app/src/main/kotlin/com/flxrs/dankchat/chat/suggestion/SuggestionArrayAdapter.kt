@@ -69,13 +69,14 @@ class SuggestionsArrayAdapter(
         override fun performFiltering(constraint: CharSequence?): FilterResults {
             constraint ?: return FilterResults()
             val constraintString = constraint.toString()
-            val userSuggestions = users.filterUsers(constraintString)
-            val emoteSuggestions = emotes.filterEmotes(constraintString)
+            val settings = chatSettingsDataStore.current()
+            val userSuggestions = if (settings.userSuggestions) users.filterUsers(constraintString) else emptyList()
+            val emoteSuggestions = if (settings.emoteSuggestions) emotes.filterEmotes(constraintString) else emptyList()
             val commandsSuggestions = commands.filterCommands(constraintString)
 
             val suggestions = when {
-                chatSettingsDataStore.current().preferEmoteSuggestions -> emoteSuggestions + userSuggestions + commandsSuggestions
-                else                                                   -> userSuggestions + emoteSuggestions + commandsSuggestions
+                settings.preferEmoteSuggestions -> emoteSuggestions + userSuggestions + commandsSuggestions
+                else                            -> userSuggestions + emoteSuggestions + commandsSuggestions
             }
 
             return FilterResults().apply {

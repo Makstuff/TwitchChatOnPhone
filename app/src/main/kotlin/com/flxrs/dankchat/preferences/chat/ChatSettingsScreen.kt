@@ -127,7 +127,8 @@ private fun ChatSettingsScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             GeneralCategory(
-                suggestions = settings.suggestions,
+                emoteSuggestions = settings.emoteSuggestions,
+                userSuggestions = settings.userSuggestions,
                 preferEmoteSuggestions = settings.preferEmoteSuggestions,
                 supibotSuggestions = settings.supibotSuggestions,
                 animateGifs = settings.animateGifs,
@@ -170,7 +171,8 @@ private fun ChatSettingsScreen(
 
 @Composable
 private fun GeneralCategory(
-    suggestions: Boolean,
+    emoteSuggestions: Boolean,
+    userSuggestions: Boolean,
     preferEmoteSuggestions: Boolean,
     supibotSuggestions: Boolean,
     animateGifs: Boolean,
@@ -188,12 +190,19 @@ private fun GeneralCategory(
 ) {
     PreferenceCategory(title = stringResource(R.string.preference_general_header)) {
         SwitchPreferenceItem(
-            title = stringResource(R.string.preference_suggestions_title),
-            summary = stringResource(R.string.preference_suggestions_summary),
-            isChecked = suggestions,
-            onClick = { onInteraction(ChatSettingsInteraction.Suggestions(it)) },
+            title = stringResource(R.string.preference_emote_suggestions_title),
+            summary = stringResource(R.string.preference_emote_suggestions_summary),
+            isChecked = emoteSuggestions,
+            onClick = { onInteraction(ChatSettingsInteraction.EmoteSuggestions(it)) },
         )
         SwitchPreferenceItem(
+            title = stringResource(R.string.preference_user_suggestions_title),
+            summary = stringResource(R.string.preference_user_suggestions_summary),
+            isChecked = userSuggestions,
+            onClick = { onInteraction(ChatSettingsInteraction.UserSuggestions(it)) },
+        )
+        SwitchPreferenceItem(
+            isEnabled = emoteSuggestions && userSuggestions,
             title = stringResource(R.string.preference_prefer_emote_suggestions_title),
             summary = stringResource(R.string.preference_prefer_emote_suggestions_summary),
             isChecked = preferEmoteSuggestions,

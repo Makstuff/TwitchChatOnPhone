@@ -264,6 +264,10 @@
     <string name="preference_suggestions_key" translatable="false">suggestions_key</string>
     <string name="preference_suggestions_title">Emote and user suggestions</string>
     <string name="preference_suggestions_summary">Shows suggestions for emotes and active users while typing</string>
+    <string name="preference_emote_suggestions_title">Emote suggestions</string>
+    <string name="preference_emote_suggestions_summary">Shows suggestions for emotes while typing</string>
+    <string name="preference_user_suggestions_title">User suggestions</string>
+    <string name="preference_user_suggestions_summary">Shows suggestions for active users while typing</string>
     <string name="preference_load_message_history_title">Load message history on start</string>
     <string name="preference_load_message_history_key" translatable="false">load_message_history_key</string>
     <string name="preference_load_messages_on_reconnect_title">Load message history after a reconnect</string>

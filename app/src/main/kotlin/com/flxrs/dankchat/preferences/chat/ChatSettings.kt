@@ -9,6 +9,8 @@ import kotlin.uuid.Uuid
 @Serializable
 data class ChatSettings(
     val suggestions: Boolean = true,
+    val emoteSuggestions: Boolean = suggestions,
+    val userSuggestions: Boolean = suggestions,
     val preferEmoteSuggestions: Boolean = false,
     val supibotSuggestions: Boolean = false,
     val customCommands: List<CustomCommand> = emptyList(),

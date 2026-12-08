@@ -59,7 +59,10 @@ class ChatSettingsDataStore(
 
     private val initialMigration = dankChatPreferencesMigration<ChatPreferenceKeys, ChatSettings>(context) { acc, key, value ->
         when (key) {
-            ChatPreferenceKeys.Suggestions                      -> acc.copy(suggestions = value.booleanOrDefault(acc.suggestions))
+            ChatPreferenceKeys.Suggestions                      -> {
+                val enabled = value.booleanOrDefault(acc.suggestions)
+                acc.copy(suggestions = enabled, emoteSuggestions = enabled, userSuggestions = enabled)
+            }
             ChatPreferenceKeys.PreferEmoteSuggestions           -> acc.copy(preferEmoteSuggestions = value.booleanOrDefault(acc.preferEmoteSuggestions))
             ChatPreferenceKeys.SupibotSuggestions               -> acc.copy(supibotSuggestions = value.booleanOrDefault(acc.supibotSuggestions))
             ChatPreferenceKeys.CustomCommands                   -> {
@@ -148,7 +151,7 @@ class ChatSettingsDataStore(
         .map { it.customCommands }
         .distinctUntilChanged()
     val suggestions = settings
-        .map { it.suggestions }
+        .map { it.emoteSuggestions || it.userSuggestions }
         .distinctUntilChanged()
     val showChatModes = settings
         .map { it.showChatModes }
